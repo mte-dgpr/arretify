@@ -1,3 +1,8 @@
+## Non publié
+
+- Consolidation (détection des opérations de modification) retirée d'Arrêtify, désormais effectuée par ocapi
+
+
 ## 0.2.0
 
 - Passage à Mistral OCR 3 : 

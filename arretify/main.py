@@ -41,7 +41,6 @@ from .pipeline import (
     save_html_file,
 )
 from .settings import Settings
-from .step_consolidation import step_consolidation
 from .step_ocr import step_ocr
 from .step_references_detection import step_references_detection
 from .step_references_resolution import (
@@ -299,7 +298,6 @@ def _process_arrete(
         pipeline_steps.append(step_legifrance_references_resolution)
     if features.eurlex:
         pipeline_steps.append(step_eurlex_references_resolution)
-    pipeline_steps.append(step_consolidation)
 
     document_context: DocumentContext
     if is_pdf_file(input_path):

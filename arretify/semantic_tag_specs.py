@@ -17,19 +17,17 @@
 # limitations under the License.
 #
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import model_validator
 
-from arretify.types import DocumentType, OperationType, ProtectedSoup, ProtectedTag, SectionType
+from arretify.types import DocumentType, ProtectedSoup, ProtectedTag, SectionType
 from arretify.utils.dates import parse_date_str, parse_year_str
 from arretify.utils.html_create import make_tag
 from arretify.utils.html_semantic import (
-    Bool,
     Contents,
     SemanticTagData,
     SemanticTagSpec,
-    StrList,
     create_semantic_tag_spec_no_data,
     enum_serializer,
 )
@@ -169,26 +167,6 @@ SectionReferenceSpec: SemanticTagSpec[SectionReferenceData] = SemanticTagSpec(
     is_allowed_anywhere=True,
 )
 
-
-# -------------------- Operations -------------------- #
-
-
-class OperationData(SemanticTagData):
-    operation_type: Annotated[OperationType, enum_serializer]
-    direction: Literal["ltr", "rtl"]
-    references: StrList | None = None
-    keyword: str
-    has_operand: Bool = False
-    operand: str | None = None
-
-
-OperationSpec: SemanticTagSpec[OperationData] = SemanticTagSpec(
-    spec_name="operation",
-    tag_name="span",
-    data_model=OperationData,
-    allowed_contents=(Contents.Str(),),
-    is_allowed_anywhere=True,
-)
 
 # -------------------- Header -------------------- #
 

@@ -193,7 +193,7 @@ Le fichier `arretify/main_test.py` permet de détecter les regressions en effect
 
 Si les tests échouent c'est que la génération d'html a changé. Il convient donc de vérifier que c'est bien une évolution voulue et non une régression. Pour ça voici une proposition de process :
 
-1. Re-générer les fichiers html de référence en utilisant la commande `python -m arretify.main -i test_data/arretes_ocr -o test_data/arretes_html`
+1. Re-générer les fichiers html de référence en utilisant la commande `python -m arretify.main -r -i datasets/snapshots/arretes_ocr -o datasets/snapshots/arretes_html` (avec `ENV=development`, pour que la résolution des références utilise le `dev_cache`)
 2. Utiliser l'outil de diff de git (ou de vscodium) pour comparer la nouvelle version avec la version de référence
 3. Régler les problèmes éventuels, puis répéter étape 1.
 

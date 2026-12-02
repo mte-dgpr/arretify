@@ -125,12 +125,6 @@ class SectionType(Enum):
     TABLEAU = "tableau"
 
 
-class OperationType(Enum):
-    ADD = "add"
-    DELETE = "delete"
-    REPLACE = "replace"
-
-
 @dataclass(frozen=True, kw_only=True)
 class SessionContext:
     settings: Settings
