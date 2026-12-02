@@ -20,7 +20,6 @@ from . import regex_tree
 from .core import MatchProxy, PatternProxy, safe_group
 from .functional import (
     filter_regex_tree_match_children,
-    flat_map_regex_tree_match,
     iter_regex_tree_match_page_elements_or_strings,
     map_matches,
     map_regex_tree_match,
