@@ -247,17 +247,6 @@ def unprotect_soup(protected_soup: ProtectedSoup) -> BeautifulSoup:
     return cast(BeautifulSoup, protected_soup)
 
 
-def unprotect_page_element(
-    protected_element: ProtectedTagOrStr,
-) -> PageElement:
-    """
-    Use with care, make sure that `protected_element` is indeed a PageElement,
-    and not a simple string which doesn't have the full PageElement functionality.
-    """
-    assert isinstance(protected_element, PageElement)
-    return cast(PageElement, protected_element)
-
-
 def unprotect_page_element_or_strings(
     protected_elements: Iterable[ProtectedTagOrStr],
 ) -> Iterable[PageElement | str]:
