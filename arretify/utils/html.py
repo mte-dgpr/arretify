@@ -16,7 +16,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-from typing import Iterable, Iterator, Literal, TypeGuard, cast
+from typing import Literal, TypeGuard, cast
 
 from bs4 import Tag
 
@@ -29,7 +29,6 @@ from arretify.types import (
     protect_tag,
     unprotect_tag,
 )
-from arretify.utils.functional import iter_func_to_list
 
 INLINE_TAG_TYPES = ["br"]
 
@@ -58,15 +57,6 @@ def is_tag(
             return False
 
     return True
-
-
-@iter_func_to_list
-def filter_out_inline_tags(
-    elements: Iterable[ProtectedTagOrStr],
-) -> Iterator[ProtectedTagOrStr]:
-    for element in elements:
-        if not is_tag(element, tag_name_in=INLINE_TAG_TYPES):
-            yield element
 
 
 def ensure_tag_id(id_counters: IdCounters, tag: ProtectedTag) -> TagId:

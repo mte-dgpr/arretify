@@ -20,11 +20,9 @@ from typing import Sequence
 
 from arretify.regex_utils import regex_tree
 from arretify.semantic_tag_specs import DocumentReferenceSpec, SectionReferenceSpec
-from arretify.types import DocumentContext, ProtectedTag, ProtectedTagOrStr, unprotect_page_element
-from arretify.utils.html import ensure_tag_id, filter_out_inline_tags, get_group_id
-from arretify.utils.html_element_ranges import iter_collapsed_range_right
+from arretify.types import DocumentContext, ProtectedTag, ProtectedTagOrStr
+from arretify.utils.html import INLINE_TAG_TYPES, ensure_tag_id, get_group_id, is_tag
 from arretify.utils.html_semantic import is_semantic_tag, update_semantic_tag_data
-from arretify.utils.html_split_merge import recombine_strings
 
 CONNECTOR_SECTION_TO_PARENT_NODE = regex_tree.Group(
     regex_tree.Sequence(
@@ -50,14 +48,15 @@ def match_sections_to_parents(
     document_context: DocumentContext,
     contents: Sequence[ProtectedTagOrStr],
 ) -> list[ProtectedTagOrStr]:
-    document_context.protected_soup
     contents = list(contents)
     section_references = [
         tag for tag in contents if is_semantic_tag(tag, spec_in=[SectionReferenceSpec])
     ]
 
-    for section_reference_tag in section_references:
-        parent_reference_tag = _search_parent_reference_tag(section_reference_tag)
+    for index, section_reference_tag in enumerate(contents):
+        if not is_semantic_tag(section_reference_tag, spec_in=[SectionReferenceSpec]):
+            continue
+        parent_reference_tag = _search_parent_reference_tag(contents[index + 1 :])
         if parent_reference_tag is None:
             continue
 
@@ -69,10 +68,10 @@ def match_sections_to_parents(
         else:
             section_references_in_group = [section_reference_tag]
 
-        for section_reference_tag in section_references_in_group:
+        for grouped_section_reference_tag in section_references_in_group:
             update_semantic_tag_data(
                 SectionReferenceSpec,
-                section_reference_tag,
+                grouped_section_reference_tag,
                 parent_reference=ensure_tag_id(document_context.id_counters, parent_reference_tag),
             )
 
@@ -80,11 +79,11 @@ def match_sections_to_parents(
 
 
 def _search_parent_reference_tag(
-    section_reference_tag: ProtectedTag,
+    next_siblings: Sequence[ProtectedTagOrStr],
 ) -> ProtectedTag | None:
     """
-    For a given section reference tag, this function searches for its parent reference tag,
-    by looking for connector words in between.
+    Searches the parent reference of a section reference, given the elements following it in
+    its container: a document or section reference, after connector words.
 
     For example, with :
 
@@ -100,43 +99,17 @@ def _search_parent_reference_tag(
             présent arrêté
         </a>
 
-    And given `<article 5>` as parameter, this function will return `<présent arrêté>`.
+    And given what follows `<article 5>`, this function will return `<présent arrêté>`.
     """
-    for element_range in iter_collapsed_range_right(section_reference_tag):
-        # Make sure all elements in the range are contiguous.
-        if (
-            unprotect_page_element(element_range[-1]).parent
-            != unprotect_page_element(section_reference_tag).parent
-        ):
+    connector = ""
+    for element in next_siblings:
+        if isinstance(element, str):
+            connector += element
+        elif not is_tag(element, tag_name_in=INLINE_TAG_TYPES):
+            is_reference = is_semantic_tag(
+                element, spec_in=[DocumentReferenceSpec, SectionReferenceSpec]
+            )
+            if is_reference and CONNECTOR_SECTION_TO_PARENT_NODE.pattern.match(connector):
+                return element
             return None
-
-        # Filter out inline tags, and generate combined strings
-        element_range_with_merged_strings = recombine_strings(filter_out_inline_tags(element_range))
-
-        # Grow the range until we get 3 elements :
-        # <reference tag> <connector string> <parent reference tag>
-        if len(element_range_with_merged_strings) == 3:
-            parent_reference_tag = element_range_with_merged_strings[2]
-            if not is_semantic_tag(
-                parent_reference_tag,
-                spec_in=[
-                    DocumentReferenceSpec,
-                    SectionReferenceSpec,
-                ],
-            ):
-                return None
-
-            connector_str = element_range_with_merged_strings[1]
-            if not isinstance(connector_str, str) or not bool(
-                CONNECTOR_SECTION_TO_PARENT_NODE.pattern.match(connector_str)
-            ):
-                return None
-
-            return parent_reference_tag
-
-        elif len(element_range_with_merged_strings) < 3:
-            continue
-
-        else:
-            raise RuntimeError("Found more than 3 elements in the range, which is not expected")
     return None
