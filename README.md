@@ -144,12 +144,6 @@ pip install -e .[dev] --extra-index-url https://download.pytorch.org/whl/cu128  
 python -m spacy download fr_dep_news_trf
 ```
 
-Initialiser les sous-modules Git (qui se trouvent dans `arretify/_vendor`) : 
-
-```bash
-git submodule update --init --recursive
-```
-
 #### Outils de développement
 
 La librairie utilise les outils suivants :
