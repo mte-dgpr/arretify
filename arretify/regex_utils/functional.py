@@ -16,7 +16,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-from typing import Callable, Iterator, Sequence, TypeVar, Union
+from typing import Callable, Iterable, Iterator, Sequence, TypeVar, Union
 
 from arretify.types import ProtectedTagOrStr
 
@@ -36,6 +36,22 @@ def map_matches(
             yield element
         else:
             yield map_func(element)
+
+
+def flat_map_regex_tree_match(
+    regex_tree_match_flow: RegexTreeMatchFlow,
+    map_func: Callable[[RegexTreeMatch], Iterable[ProtectedTagOrStr]],
+    allowed_group_names: Sequence[GroupName] | None = None,
+) -> Iterator[ProtectedTagOrStr]:
+    for mapped in _map_regex_tree_match_generic(
+        regex_tree_match_flow,
+        map_func,
+        allowed_group_names,
+    ):
+        if isinstance(mapped, Iterable):
+            yield from mapped
+        else:
+            yield mapped
 
 
 def map_regex_tree_match(
