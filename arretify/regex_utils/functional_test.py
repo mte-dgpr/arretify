@@ -20,6 +20,7 @@ import unittest
 
 from .core import PatternProxy
 from .functional import (
+    flat_map_regex_tree_match,
     iter_regex_tree_match_page_elements_or_strings,
     map_matches,
     map_regex_tree_match,
@@ -154,3 +155,30 @@ class TestMapRegexTreeMatch(unittest.TestCase):
 
         # Assert
         assert result == ["bla", "MATCHED:hello,world", "blo"]
+
+
+class TestFlatMapRegexTreeMatch(unittest.TestCase):
+
+    def test_flattens_what_each_group_maps_to(self):
+        # Arrange
+        match = [
+            RegexTreeMatch(children=["hello"], group_name="greeting", match_dict={}),
+            RegexTreeMatch(children=["world"], group_name="name", match_dict={}),
+        ]
+
+        def map_func(m):
+            return [f"{m.group_name}:", m.children[0]]
+
+        # Act
+        result = list(
+            flat_map_regex_tree_match(match, map_func, allowed_group_names=["greeting", "name"])
+        )
+
+        # Assert
+        assert result == ["greeting:", "hello", "name:", "world"]
+
+    def test_rejects_an_unexpected_group(self):
+        match = [RegexTreeMatch(children=["hello"], group_name="other", match_dict={})]
+
+        with self.assertRaises(ValueError):
+            list(flat_map_regex_tree_match(match, lambda m: [], allowed_group_names=["greeting"]))
