@@ -339,21 +339,17 @@ def make_regex_tree_splitter(
             return None
         before, match, after = split
         # The match's elements are already trimmed, so they read as the same text again.
-        return before, _match_regex_tree(_create_inline_content(match.elements), node), after
+        return before, regex_tree_match(match.elements, node), after
 
     return _splitter
 
 
 def regex_tree_match(elements: Sequence[ProtectedTagOrStr], node: GroupNode) -> RegexTreeMatch:
     grouped_strings = split_elements(elements, group_strings_and_inline_tags_splitter)
-    if len(grouped_strings) != 1 or not isinstance(grouped_strings[0], SplitMatch):
-        raise ValueError("No match found for the provided regex tree node.")
-    return _match_regex_tree(_create_inline_content(grouped_strings[0].value), node)
-
-
-def _match_regex_tree(inline_content: _InlineContent, node: GroupNode) -> RegexTreeMatch:
     try:
-        return _match_group(inline_content, node)
+        if len(grouped_strings) != 1 or not isinstance(grouped_strings[0], SplitMatch):
+            raise NoMatch()
+        return _match_group(_create_inline_content(grouped_strings[0].value), node)
     except NoMatch:
         raise ValueError("No match found for the provided regex tree node.")
 
@@ -406,42 +402,63 @@ def _regex_tree_match_recursive(
     if isinstance(node, LiteralNode):
         # Remove None values from the match_dict
         current_group.match_dict.update(
-            {k: v for k, v in match_proxy.groupdict().items() if v is not None}
+            {
+                group_name: value
+                for group_name, value in match_proxy.groupdict().items()
+                if value is not None
+            }
         )
         yield from inline_content.elements
 
     elif isinstance(node, RepeatNode):
-        rest_inline_content = inline_content
-        while rest_inline_content.text and (
-            child_match_proxy := node.child.pattern.search(rest_inline_content.text)
-        ):
-            before_inline_content, child_inline_content, rest_inline_content = (
-                _slice_inline_content(
-                    rest_inline_content, child_match_proxy.start(), child_match_proxy.end()
-                )
-            )
-            yield from before_inline_content.elements
-            yield from _regex_tree_match_recursive(child_inline_content, node.child, current_group)
-        yield from rest_inline_content.elements
+        # Each match of the child's pattern is one repetition, the text between them separators.
+        yield from _match_children_at_text_offsets(
+            inline_content,
+            [
+                (node.child, child_match_proxy.start(), child_match_proxy.end())
+                for child_match_proxy in node.child.pattern.finditer(inline_content.text)
+            ],
+            current_group,
+        )
 
     elif isinstance(node, SequenceNode):
-        # Each child is a named group of the sequence's pattern, in order.
-        rest_inline_content, rest_text_offset = inline_content, 0
-        for group_name in sorted(match_proxy.groupdict(), key=match_proxy.start):
-            before_inline_content, child_inline_content, rest_inline_content = (
-                _slice_inline_content(
-                    rest_inline_content,
-                    match_proxy.start(group_name) - rest_text_offset,
-                    match_proxy.end(group_name) - rest_text_offset,
+        # Each child is a named group of the sequence's pattern.
+        yield from _match_children_at_text_offsets(
+            inline_content,
+            [
+                (
+                    node.children[group_name],
+                    match_proxy.start(group_name),
+                    match_proxy.end(group_name),
                 )
-            )
-            rest_text_offset = match_proxy.end(group_name)
-            yield from before_inline_content.elements
-            if child_inline_content.elements:
-                yield from _regex_tree_match_recursive(
-                    child_inline_content, node.children[group_name], current_group
-                )
-        yield from rest_inline_content.elements
+                for group_name in sorted(match_proxy.groupdict(), key=match_proxy.start)
+            ],
+            current_group,
+        )
 
     else:
         raise RuntimeError(f"unexpected node type: {node}")
+
+
+def _match_children_at_text_offsets(
+    inline_content: _InlineContent,
+    children_with_text_offsets: list[Tuple[Node, int, int]],
+    current_group: RegexTreeMatch,
+) -> RegexTreeMatchFlow:
+    """
+    Matches each child node against the part of the inline content between its start and end
+    offsets in `text`, given in order. The elements around them are kept as they are.
+    """
+    rest_inline_content, rest_text_offset = inline_content, 0
+    for child_node, child_text_start, child_text_end in children_with_text_offsets:
+        before_inline_content, child_inline_content, rest_inline_content = _slice_inline_content(
+            rest_inline_content,
+            child_text_start - rest_text_offset,
+            child_text_end - rest_text_offset,
+        )
+        rest_text_offset = child_text_end
+        yield from before_inline_content.elements
+        # A child matching an empty string, e.g. an optional one, is left out.
+        if child_inline_content.elements:
+            yield from _regex_tree_match_recursive(child_inline_content, child_node, current_group)
+    yield from rest_inline_content.elements
