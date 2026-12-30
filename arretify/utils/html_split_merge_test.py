@@ -22,15 +22,12 @@ import pytest
 from bs4 import BeautifulSoup
 
 from arretify.regex_utils import PatternProxy, Settings, regex_tree
-from arretify.utils.split_merge import SplitMatch, SplitNotAMatch
 from arretify.utils.testing import BaseTestCaseHtml
 
 from .html_split_merge import (
-    _NamedGroupSplitterMatch,
-    _slice_elements_with_string_index,
-    _split_before_string_index,
-    _split_match_by_named_groups,
-    _trim_strings_before_merging,
+    _create_inline_content,
+    _slice_inline_content,
+    _trim_double_spaces_around_inline_tags,
     make_pattern_splitter_ignoring_inline_tags,
     make_regex_tree_splitter,
     pick_string,
@@ -176,96 +173,6 @@ class TestMakePatternSplitterIgnoringInlineTags(unittest.TestCase):
         assert after == [self.soup.new_tag("br"), "bli blu"]
 
 
-class TestSplitBeforeStringIndex(unittest.TestCase):
-
-    def setUp(self):
-        self.soup = BeautifulSoup("", features="html.parser")
-
-    def test_split_beginning(self):
-        # Arrange
-        elements = [
-            "text1",
-            "text2",
-            "text3",
-        ]
-        split_index = 0
-
-        # Act
-        before, after = _split_before_string_index(elements, split_index)
-
-        # Assert
-        assert before == []
-        assert after == elements
-
-    def test_split_middle(self):
-        # Arrange
-        elements = [
-            "text1",
-            "text2",
-            "text3",
-        ]
-        split_index = 6
-
-        # Act
-        before, after = _split_before_string_index(elements, split_index)
-
-        # Assert
-        assert before == ["text1", "t"]
-        assert after == ["ext2", "text3"]
-
-    def test_split_end(self):
-        # Arrange
-        elements = [
-            "text1",
-            "text2",
-            "text3",
-        ]
-        split_index = 15
-
-        # Act
-        before, after = _split_before_string_index(elements, split_index)
-
-        # Assert
-        assert before == ["text1", "text2", "text3"]
-        assert after == []
-
-    def test_split_after_tag(self):
-        # Arrange
-        tag = self.soup.new_tag("div")
-        elements = [
-            "text1",
-            "text2",
-            tag,
-            "text3",
-        ]
-        split_index = 12
-
-        # Act
-        before, after = _split_before_string_index(elements, split_index)
-
-        # Assert
-        assert before == ["text1", "text2", tag, "te"]
-        assert after == ["xt3"]
-
-    def test_split_before_tag(self):
-        # Arrange
-        tag = self.soup.new_tag("div")
-        elements = [
-            "text1",
-            tag,
-            "text2",
-            "text3",
-        ]
-        split_index = 3
-
-        # Act
-        before, after = _split_before_string_index(elements, split_index)
-
-        # Assert
-        assert before == ["tex"]
-        assert after == ["t1", tag, "text2", "text3"]
-
-
 class TestRegexTreeMatch(unittest.TestCase):
 
     def test_complex_match(self):
@@ -376,17 +283,10 @@ class TestRegexTreeMatch(unittest.TestCase):
             children=["hello"],
         )
 
-    @pytest.mark.skip("Known issue: alternation order not yet handled properly")
     def test_match_with_longest_alternation(self):
         """
-        Test for a specific case where alternation order matters.
-        What happens here is that the pattern compiled for the Sequence node will match the whole
-        string, but when descending into the Literal node with the substring "123", the node
-        will match only "12", and therefore fail to decompose the entirety of the substring.
-        We need to make sure this does not happen and always match the longest alternation.
-
-        For now, we just ensure that the join_with_or helper raises an error when such a situation
-        is detected.
+        The Sequence node's pattern matches the whole string, so the Literal node gets "123":
+        it must match all of it, not stop at the first alternative, "12".
         """
         # Arrange
         group_node = regex_tree.Group(
@@ -413,7 +313,10 @@ class TestRegexTreeMatch(unittest.TestCase):
             children=["bla", "123", "blo"],
         )
 
-    @pytest.mark.skip("Known issue: alternation order not yet handled properly")
+    @pytest.mark.skip(
+        "Known issue: a Repeat node finds its children by successive searches, "
+        "which stop at the first alternative"
+    )
     def test_match_longest_alternation_with_repeat(self):
         # Arrange
         group_node = regex_tree.Group(
@@ -442,7 +345,7 @@ class TestRegexTreeMatch(unittest.TestCase):
         )
 
 
-class TestTrimStringsBeforeMerging(unittest.TestCase):
+class TestTrimDoubleSpacesAroundInlineTags(unittest.TestCase):
     def setUp(self):
         self.soup = BeautifulSoup("", features="html.parser")
 
@@ -456,7 +359,7 @@ class TestTrimStringsBeforeMerging(unittest.TestCase):
         ]
 
         # Act
-        trimmed_elements = _trim_strings_before_merging(elements)
+        trimmed_elements = _trim_double_spaces_around_inline_tags(elements)
 
         # Assert
         assert trimmed_elements == ["text1", "text2", self.soup.new_tag("br"), " text3"]
@@ -471,7 +374,7 @@ class TestTrimStringsBeforeMerging(unittest.TestCase):
         ]
 
         # Act
-        trimmed_elements = _trim_strings_before_merging(elements)
+        trimmed_elements = _trim_double_spaces_around_inline_tags(elements)
 
         # Assert
         assert trimmed_elements == ["text1", "text2 ", self.soup.new_tag("br"), "text3"]
@@ -485,39 +388,10 @@ class TestTrimStringsBeforeMerging(unittest.TestCase):
         ]
 
         # Act
-        trimmed_elements = _trim_strings_before_merging(elements)
+        trimmed_elements = _trim_double_spaces_around_inline_tags(elements)
 
         # Assert
         assert trimmed_elements == ["text1", "text2 ", " text3"]
-
-
-class TestSplitMatchByNamedGroups(unittest.TestCase):
-
-    def test_simple_split(self):
-        # Arrange
-        pattern = PatternProxy(r"(?P<part1>hello) bla (?P<part2>world)")
-        elements = ["hello bla world"]
-        match_proxy = pattern.match(elements[0])
-
-        # Act
-        splitted_elements = _split_match_by_named_groups(match_proxy, elements)
-
-        # Assert
-        assert splitted_elements == [
-            SplitMatch(
-                _NamedGroupSplitterMatch(
-                    group_name="part1",
-                    elements=["hello"],
-                )
-            ),
-            SplitNotAMatch([" bla "]),
-            SplitMatch(
-                _NamedGroupSplitterMatch(
-                    group_name="part2",
-                    elements=["world"],
-                )
-            ),
-        ]
 
 
 class TestMakeRegexTreeSplitter(unittest.TestCase):
@@ -569,89 +443,77 @@ class TestMakeRegexTreeSplitter(unittest.TestCase):
         assert after == [" text2"]
 
 
-class TestSliceElementsWithStringIndex(unittest.TestCase):
+class TestSliceInlineContent(unittest.TestCase):
+
     def setUp(self):
         self.soup = BeautifulSoup("", features="html.parser")
+        self.br_tag = self.soup.new_tag("br")
 
-    def test_slice_elements(self):
-        # Arrange
-        elements = [
-            "Hello",
-            self.soup.new_tag("br"),
-            "World",
+    def _slice(self, elements, start, end):
+        sliced_inline_contents = _slice_inline_content(_create_inline_content(elements), start, end)
+        return [
+            (
+                sliced_inline_content.elements,
+                sliced_inline_content.text,
+                sliced_inline_content.text_offsets,
+            )
+            for sliced_inline_content in sliced_inline_contents
         ]
-        start_index = 2
-        end_index = 7
 
+    def test_slice_across_tag(self):
         # Act
-        before, match, after = _slice_elements_with_string_index(
-            elements,
-            start_index,
-            end_index,
-        )
+        sliced_inline_contents = self._slice(["Hello", self.br_tag, "World"], 2, 7)
 
         # Assert
-        assert before == ["He"]
-        assert match == [
-            "llo",
-            self.soup.new_tag("br"),
-            "Wo",
+        assert sliced_inline_contents == [
+            (["He"], "He", [0]),
+            (["llo", self.br_tag, "Wo"], "lloWo", [0, 3, 3]),
+            (["rld"], "rld", [0]),
         ]
-        assert after == ["rld"]
 
     def test_slice_just_before_tag(self):
-        # Arrange
-        elements = [
-            "Hello",
-            self.soup.new_tag("br"),
-            "World",
-        ]
-        start_index = 0
-        end_index = 5
-
         # Act
-        before, match, after = _slice_elements_with_string_index(
-            elements,
-            start_index,
-            end_index,
-        )
+        sliced_inline_contents = self._slice(["Hello", self.br_tag, "World"], 0, 5)
 
         # Assert
-        assert before == []
-        assert match == [
-            "Hello",
-        ]
-        assert after == [
-            self.soup.new_tag("br"),
-            "World",
+        assert sliced_inline_contents == [
+            ([], "", []),
+            (["Hello"], "Hello", [0]),
+            ([self.br_tag, "World"], "World", [0, 0]),
         ]
 
     def test_slice_just_after_tag(self):
-        # Arrange
-        elements = [
-            "Hello",
-            self.soup.new_tag("br"),
-            "World",
-        ]
-        start_index = 5
-        end_index = 10
-
         # Act
-        before, match, after = _slice_elements_with_string_index(
-            elements,
-            start_index,
-            end_index,
-        )
+        sliced_inline_contents = self._slice(["Hello", self.br_tag, "World"], 5, 10)
 
         # Assert
-        assert before == [
-            "Hello",
-            self.soup.new_tag("br"),
+        assert sliced_inline_contents == [
+            (["Hello", self.br_tag], "Hello", [0, 5]),
+            (["World"], "World", [0]),
+            ([], "", []),
         ]
-        assert match == [
-            "World",
+
+    def test_tag_at_start_stays_before(self):
+        # Act
+        sliced_inline_contents = self._slice([self.br_tag, "Hi"], 0, 2)
+
+        # Assert
+        assert sliced_inline_contents == [
+            ([self.br_tag], "", [0]),
+            (["Hi"], "Hi", [0]),
+            ([], "", []),
         ]
-        assert after == []
+
+    def test_tag_at_end_stays_after(self):
+        # Act
+        sliced_inline_contents = self._slice(["Hi", self.br_tag], 0, 2)
+
+        # Assert
+        assert sliced_inline_contents == [
+            ([], "", []),
+            (["Hi"], "Hi", [0]),
+            ([self.br_tag], "", [0]),
+        ]
 
 
 class TestRecombineStrings(BaseTestCaseHtml):
