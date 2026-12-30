@@ -68,12 +68,7 @@ class PatternProxy:
         return value
 
     def match(self, string: str) -> Union["MatchProxy", None]:
-        if self.pattern_string.startswith("(?<="):
-            # Positive lookbehind assertion, is not supported by `re.match`
-            # since it requires the match to start at the beginning of the string.
-            raise NotImplementedError(
-                "Lookbehind assertions are not supported by PatternProxy.match"
-            )
+        self._raise_if_starts_with_lookbehind("match")
         match = self._pattern.match(normalize_string(string, self._settings_for_normalization))
         if match:
             return MatchProxy(string, match)
@@ -86,6 +81,22 @@ class PatternProxy:
             return MatchProxy(string, match)
         else:
             return None
+
+    def fullmatch(self, string: str) -> Union["MatchProxy", None]:
+        self._raise_if_starts_with_lookbehind("fullmatch")
+        match = self._pattern.fullmatch(normalize_string(string, self._settings_for_normalization))
+        if match:
+            return MatchProxy(string, match)
+        else:
+            return None
+
+    def _raise_if_starts_with_lookbehind(self, method_name: str) -> None:
+        if self.pattern_string.startswith("(?<="):
+            # Positive lookbehind assertion, never satisfied by `re.match` or `re.fullmatch`,
+            # since the match starts at the beginning of the string.
+            raise NotImplementedError(
+                f"Lookbehind assertions are not supported by PatternProxy.{method_name}"
+            )
 
     def finditer(self, string: str) -> Iterator["MatchProxy"]:
         for match in self._pattern.finditer(

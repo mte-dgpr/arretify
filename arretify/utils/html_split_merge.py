@@ -18,12 +18,11 @@
 #
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
-from typing import Iterator, Sequence, Tuple, TypeVar
+from typing import Literal, Sequence, Tuple
 
-from arretify.regex_utils import MatchProxy, PatternProxy, safe_group
+from arretify.regex_utils import MatchProxy, PatternProxy
 from arretify.regex_utils.regex_tree.types import (
     BranchingNode,
-    GroupName,
     GroupNode,
     LiteralNode,
     Node,
@@ -33,24 +32,18 @@ from arretify.regex_utils.regex_tree.types import (
     SequenceNode,
 )
 from arretify.types import ProtectedTagOrStr
-from arretify.utils.functional import iter_func_to_list
 from arretify.utils.html import INLINE_TAG_TYPES, is_tag
 from arretify.utils.split_merge import (
     Probe,
     RawSplit,
     SplitMatch,
-    SplitNotAMatch,
-    SplittedElement,
     Splitter,
-    flat_map_splitted_elements,
     make_while_splitter,
     merge_splitted_elements,
     split_and_map_elements,
     split_elements,
 )
 from arretify.utils.strings import merge_strings
-
-T = TypeVar("T")
 
 
 # -------------------- Split / merge for html -------------------- #
@@ -139,87 +132,51 @@ def recombine_strings(
     )
 
 
-def make_regex_tree_splitter(
-    node: GroupNode,
-) -> Splitter[ProtectedTagOrStr, RegexTreeMatch]:
-    """
-    Splits a list of elements based on a regex tree node.
-    """
-    pattern_splitter = make_pattern_splitter_ignoring_inline_tags(node.pattern)
-
-    def _splitter(
-        elements: Sequence[ProtectedTagOrStr],
-    ) -> RawSplit[ProtectedTagOrStr, RegexTreeMatch] | None:
-        split = pattern_splitter(elements)
-        if not split:
-            return None
-        before, match, after = split
-        return (
-            before,
-            regex_tree_match(
-                match.elements,
-                node,
-            ),
-            after,
-        )
-
-    return _splitter
-
-
+# -------------------- Inline content -------------------- #
 @dataclass(frozen=True)
-class PatternSplitterMatch:
-    elements: Sequence[ProtectedTagOrStr]
-    match_proxy: MatchProxy
+class _InlineContent:
+    """
+    Elements together with the text a pattern is matched against. Example:
+
+    >>> _create_inline_content(["Hello ", <br/>, " World"])
+    _InlineContent(
+        elements=["Hello", <br/>, " World"], text="Hello World", text_offsets=[0, 5, 5]
+    )
+    """
+
+    elements: list[ProtectedTagOrStr]
+    text: str
+
+    text_offsets: list[int]
+    """
+    For each element, the offset in `text` where it starts. An inline tag reads as nothing, so
+    it has the same offset as the element after it: `<br/>` and `" World"` both start at 5
+    above.
+    """
 
 
-def make_pattern_splitter_ignoring_inline_tags(
-    pattern: PatternProxy,
-) -> Splitter[ProtectedTagOrStr, PatternSplitterMatch]:
-    def _splitter(
-        elements: Sequence[ProtectedTagOrStr],
-    ) -> RawSplit[ProtectedTagOrStr, PatternSplitterMatch] | None:
-        grouped_strings = split_elements(elements, group_strings_and_inline_tags_splitter)
-
-        for i, splitted_element in enumerate(grouped_strings):
-            if not isinstance(splitted_element, SplitMatch):
-                continue
-
-            # Trim strings before merging to avoid double spaces.
-            # We have to do this directly in the list of elements we are working
-            # with, otherwise `_slice_elements_with_string_index` will not work correctly.
-            group_elements = _trim_strings_before_merging(splitted_element.value)
-            merged_string = merge_strings(group_elements, strip_other_types=True)
-
-            match_proxy = pattern.search(merged_string)
-            if not match_proxy:
-                continue
-
-            before_match, match_elements, after_match = _slice_elements_with_string_index(
-                group_elements,
-                match_proxy.start(),
-                match_proxy.end(),
-            )
-            before = merge_splitted_elements(grouped_strings[:i]) + before_match
-            after = after_match + merge_splitted_elements(grouped_strings[i + 1 :])
-
-            return (
-                before,
-                PatternSplitterMatch(elements=match_elements, match_proxy=match_proxy),
-                after,
-            )
-        return None
-
-    return _splitter
+def _create_inline_content(elements: Sequence[ProtectedTagOrStr]) -> _InlineContent:
+    # The inline content keeps the trimmed elements, so that they always slice the same way as
+    # the text.
+    trimmed_elements = _trim_double_spaces_around_inline_tags(elements)
+    text_offsets: list[int] = []
+    text = ""
+    for element in trimmed_elements:
+        text_offsets.append(len(text))
+        # The one place deciding how an element reads in the text.
+        if isinstance(element, str):
+            text += element
+    return _InlineContent(trimmed_elements, text, text_offsets)
 
 
-def _trim_strings_before_merging(
+def _trim_double_spaces_around_inline_tags(
     elements: Sequence[ProtectedTagOrStr],
 ) -> list[ProtectedTagOrStr]:
     """
     Trims spaces in string elements before and after an inline tag in order
     to avoid double spaces. Example:
 
-    >>> _trim_strings_before_merging(["Hello ", <br/>, " World"])
+    >>> _trim_double_spaces_around_inline_tags(["Hello ", <br/>, " World"])
     ["Hello", <br/>, " World"]
     """
     elements = list(elements)
@@ -246,49 +203,117 @@ def _trim_strings_before_merging(
     return elements
 
 
-def _slice_elements_with_string_index(
-    elements: Sequence[str | T], start: int, end: int
-) -> RawSplit[str | T, list[str | T]]:
+def _slice_inline_content(
+    inline_content: _InlineContent, start: int, end: int
+) -> Tuple[_InlineContent, _InlineContent, _InlineContent]:
     """
-    Takes a list and slices it based only on its string elements (`end` is exclusive).
+    Cuts the inline content into what is before, between and after the offsets `start` and
+    `end` (exclusive) in its `text`, elements and text at once: a match's offsets in the text
+    give its elements directly. Inline tags at `start` or `end` stay out of the middle part.
+    Example:
 
-    Example :
-
-    >>> elements = ["Hello", <br/>, "World"]
-    >>> _slice_elements_with_string_index(elements, 2, 7)
-    (["He"], ["llo", "<br/>", "Wo"], ["rld"])
+    >>> inline_content = _create_inline_content(["Hello", <br/>, "World"])
+    >>> inline_content.text[2:7]
+    "lloWo"
+    >>> [
+    ...     sliced_inline_content.elements
+    ...     for sliced_inline_content in _slice_inline_content(inline_content, 2, 7)
+    ... ]
+    [["He"], ["llo", <br/>, "Wo"], ["rld"]]
     """
-    before_match, match_elements = _split_before_string_index(elements, start)
-    # Remove tags at the start of match_elements, so the match doesn't start with a tag.
-    while match_elements and not isinstance(match_elements[0], str):
-        before_match.append(match_elements.pop(0))
-    match_elements, after_match = _split_before_string_index(match_elements, end - start)
-    return before_match, match_elements, after_match
+    before_inline_content, rest_inline_content = _cut_inline_content(
+        inline_content, start, inline_tags_at_offset="before"
+    )
+    match_inline_content, after_inline_content = _cut_inline_content(
+        rest_inline_content, end - start, inline_tags_at_offset="after"
+    )
+    return before_inline_content, match_inline_content, after_inline_content
 
 
-def _split_before_string_index(
-    elements: Sequence[str | T], split_index: int
-) -> Tuple[list[str | T], list[str | T]]:
-    current_index = 0
-    for i, element in enumerate(elements):
-        if not isinstance(element, str):
+def _cut_inline_content(
+    inline_content: _InlineContent,
+    text_offset: int,
+    inline_tags_at_offset: Literal["before", "after"],
+) -> Tuple[_InlineContent, _InlineContent]:
+    # An element's length is the gap to the next element's start, so the cut never looks at
+    # element types.
+    before_elements: list[ProtectedTagOrStr] = []
+    before_text_offsets: list[int] = []
+    after_elements: list[ProtectedTagOrStr] = []
+    after_text_offsets: list[int] = []
+    element_ends = inline_content.text_offsets[1:] + [len(inline_content.text)]
+    for element, element_start, element_end in zip(
+        inline_content.elements, inline_content.text_offsets, element_ends
+    ):
+        if element_start < text_offset < element_end:
+            # Across the offset: a string, the only element longer than one character.
+            assert isinstance(element, str)
+            before_elements.append(element[: text_offset - element_start])
+            before_text_offsets.append(element_start)
+            after_elements.append(element[text_offset - element_start :])
+            after_text_offsets.append(0)
             continue
-        current_index += len(element)
-        if current_index < split_index:
-            continue
 
-        surplus = current_index - split_index
-        if surplus == 0:
-            string_before = element
-            string_after = ""
+        if element_start == element_end == text_offset:
+            # Reads as nothing (an inline tag), right at the offset.
+            is_before = inline_tags_at_offset == "before"
         else:
-            string_before = element[:-surplus]
-            string_after = element[-surplus:]
+            is_before = element_end <= text_offset
 
-        before = list(elements[:i]) + ([string_before] if string_before else [])
-        after = ([string_after] if string_after else []) + list(elements[i + 1 :])
-        return (before, after)
-    return (list(elements), [])
+        if is_before:
+            before_elements.append(element)
+            before_text_offsets.append(element_start)
+        else:
+            after_elements.append(element)
+            after_text_offsets.append(element_start - text_offset)
+
+    return (
+        _InlineContent(before_elements, inline_content.text[:text_offset], before_text_offsets),
+        _InlineContent(after_elements, inline_content.text[text_offset:], after_text_offsets),
+    )
+
+
+@dataclass(frozen=True)
+class PatternSplitterMatch:
+    elements: Sequence[ProtectedTagOrStr]
+    match_proxy: MatchProxy
+
+
+def make_pattern_splitter_ignoring_inline_tags(
+    pattern: PatternProxy,
+) -> Splitter[ProtectedTagOrStr, PatternSplitterMatch]:
+    """
+    Splits elements at the first match of `pattern` in inline content: strings and the inline
+    tags between them.
+    """
+
+    def _splitter(
+        elements: Sequence[ProtectedTagOrStr],
+    ) -> RawSplit[ProtectedTagOrStr, PatternSplitterMatch] | None:
+        grouped_strings = split_elements(elements, group_strings_and_inline_tags_splitter)
+
+        for i, splitted_element in enumerate(grouped_strings):
+            if not isinstance(splitted_element, SplitMatch):
+                continue
+
+            inline_content = _create_inline_content(splitted_element.value)
+            match_proxy = pattern.search(inline_content.text)
+            if not match_proxy:
+                continue
+
+            before_inline_content, match_inline_content, after_inline_content = (
+                _slice_inline_content(inline_content, match_proxy.start(), match_proxy.end())
+            )
+            return (
+                merge_splitted_elements(grouped_strings[:i]) + before_inline_content.elements,
+                PatternSplitterMatch(
+                    elements=match_inline_content.elements, match_proxy=match_proxy
+                ),
+                after_inline_content.elements + merge_splitted_elements(grouped_strings[i + 1 :]),
+            )
+        return None
+
+    return _splitter
 
 
 # -------------------- Regex tree matching -------------------- #
@@ -298,35 +323,66 @@ class NoMatch(Exception):
     """
 
 
-@dataclass(frozen=True)
-class _NamedGroupSplitterMatch:
-    elements: Sequence[ProtectedTagOrStr]
-    group_name: GroupName
+def make_regex_tree_splitter(
+    node: GroupNode,
+) -> Splitter[ProtectedTagOrStr, RegexTreeMatch]:
+    """
+    Splits a list of elements based on a regex tree node.
+    """
+    pattern_splitter = make_pattern_splitter_ignoring_inline_tags(node.pattern)
+
+    def _splitter(
+        elements: Sequence[ProtectedTagOrStr],
+    ) -> RawSplit[ProtectedTagOrStr, RegexTreeMatch] | None:
+        split = pattern_splitter(elements)
+        if not split:
+            return None
+        before, match, after = split
+        # The match's elements are already trimmed, so they read as the same text again.
+        return before, _match_regex_tree(_create_inline_content(match.elements), node), after
+
+    return _splitter
 
 
 def regex_tree_match(elements: Sequence[ProtectedTagOrStr], node: GroupNode) -> RegexTreeMatch:
+    grouped_strings = split_elements(elements, group_strings_and_inline_tags_splitter)
+    if len(grouped_strings) != 1 or not isinstance(grouped_strings[0], SplitMatch):
+        raise ValueError("No match found for the provided regex tree node.")
+    return _match_regex_tree(_create_inline_content(grouped_strings[0].value), node)
+
+
+def _match_regex_tree(inline_content: _InlineContent, node: GroupNode) -> RegexTreeMatch:
     try:
-        results = list(_regex_tree_match_recursive(elements, node, None))
+        return _match_group(inline_content, node)
     except NoMatch:
         raise ValueError("No match found for the provided regex tree node.")
 
-    if len(results) != 1 or not isinstance(results[0], RegexTreeMatch):
-        raise RuntimeError(f"expected exactly one match group, got {results}")
-    else:
-        return results[0]
+
+def _match_group(inline_content: _InlineContent, node: GroupNode) -> RegexTreeMatch:
+    group = RegexTreeMatch(
+        children=[],
+        group_name=node.group_name,
+        match_dict=dict(),
+    )
+    return dataclass_replace(
+        group,
+        children=list(_regex_tree_match_recursive(inline_content, node.child, group)),
+    )
 
 
 def _regex_tree_match_recursive(
-    elements: Sequence[ProtectedTagOrStr],
+    inline_content: _InlineContent,
     node: Node,
-    current_group: RegexTreeMatch | None,
+    current_group: RegexTreeMatch,
 ) -> RegexTreeMatchFlow:
     # For BranchingNode, we can't use `pattern` to match the string,
     # we have to try each child until we find a match.
     if isinstance(node, BranchingNode):
         for child in node.children.values():
             try:
-                children_results = list(_regex_tree_match_recursive(elements, child, current_group))
+                children_results = list(
+                    _regex_tree_match_recursive(inline_content, child, current_group)
+                )
             except NoMatch:
                 continue
             # Yield and return on first match
@@ -336,92 +392,56 @@ def _regex_tree_match_recursive(
             raise NoMatch()
 
     elif isinstance(node, GroupNode):
-        child_group = RegexTreeMatch(
-            children=[],
-            group_name=node.group_name,
-            match_dict=dict(),
-        )
-        yield dataclass_replace(
-            child_group,
-            children=list(_regex_tree_match_recursive(elements, node.child, child_group)),
-        )
+        yield _match_group(inline_content, node)
         return
 
     # For other nodes, there is no problem using `pattern`.
-    split = make_pattern_splitter_ignoring_inline_tags(node.pattern)(elements)
-    if not split:
+    # A node matches no elements at all, even with a pattern accepting an empty string.
+    if not inline_content.elements:
         raise NoMatch()
-    if not current_group:
-        raise RuntimeError("current_group should not be None")
-    before, node_match, after = split
-    if before or after:
+    match_proxy = node.pattern.fullmatch(inline_content.text)
+    if not match_proxy:
         raise NoMatch()
 
     if isinstance(node, LiteralNode):
         # Remove None values from the match_dict
         current_group.match_dict.update(
-            {k: v for k, v in node_match.match_proxy.groupdict().items() if v is not None}
+            {k: v for k, v in match_proxy.groupdict().items() if v is not None}
         )
-        yield from node_match.elements
-        return
+        yield from inline_content.elements
 
     elif isinstance(node, RepeatNode):
-        yield from flat_map_splitted_elements(
-            split_elements(
-                node_match.elements,
-                make_pattern_splitter_ignoring_inline_tags(node.child.pattern),
-            ),
-            lambda repeat_match: _regex_tree_match_recursive(
-                repeat_match.elements,
-                node.child,
-                current_group,
-            ),
-        )
+        rest_inline_content = inline_content
+        while rest_inline_content.text and (
+            child_match_proxy := node.child.pattern.search(rest_inline_content.text)
+        ):
+            before_inline_content, child_inline_content, rest_inline_content = (
+                _slice_inline_content(
+                    rest_inline_content, child_match_proxy.start(), child_match_proxy.end()
+                )
+            )
+            yield from before_inline_content.elements
+            yield from _regex_tree_match_recursive(child_inline_content, node.child, current_group)
+        yield from rest_inline_content.elements
 
     elif isinstance(node, SequenceNode):
-        yield from flat_map_splitted_elements(
-            _split_match_by_named_groups(node_match.match_proxy, node_match.elements),
-            lambda named_group_match: _regex_tree_match_recursive(
-                named_group_match.elements,
-                node.children[named_group_match.group_name],
-                current_group,
-            ),
-        )
+        # Each child is a named group of the sequence's pattern, in order.
+        rest_inline_content, rest_text_offset = inline_content, 0
+        for group_name in sorted(match_proxy.groupdict(), key=match_proxy.start):
+            before_inline_content, child_inline_content, rest_inline_content = (
+                _slice_inline_content(
+                    rest_inline_content,
+                    match_proxy.start(group_name) - rest_text_offset,
+                    match_proxy.end(group_name) - rest_text_offset,
+                )
+            )
+            rest_text_offset = match_proxy.end(group_name)
+            yield from before_inline_content.elements
+            if child_inline_content.elements:
+                yield from _regex_tree_match_recursive(
+                    child_inline_content, node.children[group_name], current_group
+                )
+        yield from rest_inline_content.elements
 
     else:
         raise RuntimeError(f"unexpected node type: {node}")
-
-
-@iter_func_to_list
-def _split_match_by_named_groups(
-    match_proxy: MatchProxy,
-    elements: Sequence[ProtectedTagOrStr],
-) -> Iterator[SplittedElement[ProtectedTagOrStr, _NamedGroupSplitterMatch]]:
-    safe_group(match_proxy, 0)
-    # Offset in original text
-    match_proxy.start(0)
-    match_dict = match_proxy.groupdict()
-
-    # List all named groups and sort them by start index
-    group_names = list(match_dict.keys())
-    # Sorting seems to work fine if two groups have same start.
-    # The containing group then is put before the nested group in the list,
-    # Which is the desired behavior.
-    group_names.sort(key=lambda n: match_proxy.start(n))
-    max_group_end = 0
-    for group_name in group_names:
-        before, match_elements, elements = _slice_elements_with_string_index(
-            elements,
-            start=match_proxy.start(group_name) - max_group_end,
-            end=match_proxy.end(group_name) - max_group_end,
-        )
-        max_group_end = match_proxy.end(group_name)
-        if before:
-            yield SplitNotAMatch(before)
-        if match_elements:
-            yield SplitMatch(
-                _NamedGroupSplitterMatch(elements=match_elements, group_name=group_name)
-            )
-
-    if elements:
-        yield SplitNotAMatch(elements)

@@ -85,6 +85,36 @@ class TestPatternProxy(unittest.TestCase):
         # Assert
         assert result is None
 
+    def test_fullmatch_success(self):
+        # Arrange
+        test_string = "123"
+
+        # Act
+        result = self.pattern_proxy.fullmatch(test_string)
+
+        # Assert
+        assert isinstance(result, MatchProxy)
+        assert result.group(0) == "123"
+
+    def test_fullmatch_failure(self):
+        # Arrange
+        test_string = "123abc"
+
+        # Act
+        result = self.pattern_proxy.fullmatch(test_string)
+
+        # Assert
+        assert result is None
+
+    def test_fullmatch_with_positive_lookbehind(self):
+        # Arrange
+        pattern_string = r"(?<=abc)\d+"
+        pattern_proxy = PatternProxy(pattern_string)
+        test_string = "abc123"
+        # Assert
+        with self.assertRaises(NotImplementedError):
+            pattern_proxy.fullmatch(test_string)
+
     def test_finditer(self):
         # Arrange
         test_string = "abc123def456"
